@@ -174,3 +174,137 @@ tech_crisis = displacement_table[displacement_table["sector"] == "Tech"]["crisis
 utilities_crisis = displacement_table[displacement_table["sector"] == "Utilities"]["crisis"].mean()
 print("Tech vs Utilities crisis displacement:", round(tech_crisis, 3), round(utilities_crisis, 3))
 assert tech_crisis > utilities_crisis, "Utilities should be less volatile than Tech"
+
+stretch_then_rotate_matrix = rotation_matrix @ volatility_stress_matrix
+rotate_then_stretch_matrix = volatility_stress_matrix @ rotation_matrix
+
+stretch_then_rotate_points = apply_transformation(standardized_points, stretch_then_rotate_matrix)
+rotate_then_stretch_points = apply_transformation(standardized_points, rotate_then_stretch_matrix)
+
+order_difference = np.linalg.norm(stretch_then_rotate_matrix - rotate_then_stretch_matrix)
+print("Stretch then rotate:\n", stretch_then_rotate_matrix.round(3))
+print("Rotate then stretch:\n", rotate_then_stretch_matrix.round(3))
+print("||AB - BA|| =", order_difference.round(3))
+print("det of each:", np.linalg.det(stretch_then_rotate_matrix).round(3), np.linalg.det(rotate_then_stretch_matrix).round(3))
+
+assert not np.allclose(stretch_then_rotate_matrix, rotate_then_stretch_matrix)
+assert np.isclose(np.linalg.det(stretch_then_rotate_matrix), np.linalg.det(rotate_then_stretch_matrix))
+assert not np.allclose(stretch_then_rotate_points,rotate_then_stretch_points)
+
+assert np.allclose(rotation_about_z(0.4) @ rotation_about_z(0.5), rotation_about_z(0.5) @ rotation_about_z(0.4))
+
+uniform_matrix = 0.8 * np.eye(3)
+assert np.allclose(uniform_matrix @ rotation_matrix, rotation_matrix @ uniform_matrix)
+print("commuting pairs verified")
+
+figure = compare_points_3d(stretch_then_rotate_points, rotate_then_stretch_points, stock_tickers, standardized_axis_names, "Order matters: stretch then rotate (gray) vs rotate then stretch(red)")
+figure.write_html("composition_order.html")
+print("saved composition_order.html")
+
+crisis_inverse_matrix = np.linalg.inv(crisis_matrix)
+calm_inverse_matrix = np.linalg.inv(calm_matrix)
+shear_inverse_matrix = np.linalg.inv(return_to_volatility_shear_matrix)
+rotation_inverse_matrix = np.linalg.inv(rotation_matrix)
+
+print("Crisis inverse matrix:\n", crisis_inverse_matrix.round(3))
+print("Calm inverse matrix:\n", calm_inverse_matrix.round(3))
+print("Shear inverse matrix:\n", shear_inverse_matrix.round(3))
+print("Rotation inverse matrix:\n", rotation_inverse_matrix.round(3))
+
+inverse_checks = {
+    "Crisis": (crisis_matrix, crisis_inverse_matrix, stock_points),
+    "Calm": (calm_matrix, calm_inverse_matrix, stock_points),
+    "Shear": (return_to_volatility_shear_matrix, shear_inverse_matrix, stock_points),
+    "Rotation": (rotation_matrix, rotation_inverse_matrix, stock_points)
+}
+
+for name, (matrix, inverse_matrix, original_points) in inverse_checks.items():
+    forward_points = apply_transformation(original_points, matrix)
+    recovered_points = apply_transformation(forward_points, inverse_matrix)
+    print(name,"| recovered Originals:", np.allclose(recovered_points, original_points), "| max error:", np.abs(recovered_points - original_points).max())
+
+identity_matrix = np.eye(3)
+
+for name, (matrix, inverse_matrix, original_points) in inverse_checks.items():
+    assert np.allclose(matrix @ inverse_matrix, identity_matrix), name + " A @ A_inv is not one"
+    assert np.allclose(inverse_matrix @ matrix, identity_matrix), name + " A_inv @ A is not one"
+    assert np.isclose(np.linalg.det(inverse_matrix), 1 / np.linalg.det(matrix)), name + " det(A_inv) != 1/det(A)"
+
+assert np.allclose(rotation_inverse_matrix, rotation_matrix.T), "Rotation inverse should equal transpose"
+assert is_orthogonal(rotation_matrix), "Rotation matrix should be orthogonal"
+
+reflection_matrix = reflection_about_plane("xy")
+assert np.allclose(reflection_matrix @ reflection_matrix, identity_matrix), "Reflection squared should be identity"
+
+assert np.allclose(np.linalg.inv(stretch_then_rotate_matrix), np.linalg.inv(volatility_stress_matrix) @ rotation_inverse_matrix) #inverse of a compositon reverses the order of the inverses
+
+#Non invertible case : projection onto the xy plane* drops corretation with the market
+projection_matrix = projection_onto_plane("xy")
+projected_points = apply_transformation(stock_points, projection_matrix)
+
+print("Projection matrix:\n", projection_matrix)
+print("det(projection) =", np.linalg.det(projection_matrix))
+print("rank(projection) =", np.linalg.matrix_rank(projection_matrix))
+
+#the inverse does not exist
+try: 
+    np.linalg.inv(projection_matrix)
+    print("inverse found (i have no clue why)")
+except np.linalg.LinAlgError:
+    print("inverse does not exist (as expected)")
+
+#two stocks that differ only in correation but land in the same spot
+stock_a = stock_points[0].copy()
+stock_b = stock_points[0].copy()
+stock_b[2] = stock_a[2] - 0.3
+
+point_a_after = projection_matrix @ stock_a
+point_b_after = projection_matrix @ stock_b
+
+print("Stock A before projection:", stock_a.round(3), "after projection:", point_a_after.round(3))
+print("Stock B before projection:", stock_b.round(3), "after projection:", point_b_after.round(3))
+
+correlation_axis_vector = np.array([0, 0, 0.1])
+print("Projection of the correlation axis vector:", projection_matrix @ correlation_axis_vector)
+
+#Projection Asserts
+assert np.isclose(np.linalg.det(projection_matrix), 0)
+assert np.linalg.matrix_rank(projection_matrix) == 2
+assert not np.allclose(stock_a, stock_b)
+assert np.allclose(point_a_after, point_b_after), "Different stocks should collapse to the same point"
+assert np.allclose(projection_matrix @ correlation_axis_vector, 0)
+assert np.allclose(projection_matrix @ projection_matrix, projection_matrix), "Projecting twice changes nothing"
+assert np.allclose(projected_points[:, 2], 0)
+assert np.allclose(projected_points[:, :2], stock_points[:, :2])
+
+#Lets un do the standardization
+recovered_stock_points = standardized_points * axis_standard_deviation + axis_means 
+
+print ("standardization undone:", np.allclose(recovered_stock_points, stock_points))
+print("max error:", np.abs(recovered_stock_points - stock_points).max())
+
+#its not a 3x3 matrix: the origin of the z-space maps to the avg stock not the origine
+origin_of_z_space = np.zeros(3)
+average_stock = origin_of_z_space * axis_standard_deviation + axis_means
+print("Origin of z-space:", np.asarray(average_stock).round(3), "avg stock")
+
+standard_deviation_matrix = np.diag(np.asarray(axis_standard_deviation))
+print("Linear part (diagonal of std):\n", standard_deviation_matrix.round(4))
+
+chain_points_in_z_space = apply_transformation(standardized_points, stretch_then_rotate_matrix)
+undone_in_z_space = apply_transformation(chain_points_in_z_space, np.linalg.inv(stretch_then_rotate_matrix))
+fully_recovered_points = undone_in_z_space * axis_standard_deviation + axis_means
+
+print("full chain recovered real matrics", np.allclose(fully_recovered_points, stock_points))
+
+print("hand check for", first_stock_ticker)
+print("z scores:", standardized_points[0].round(3))
+print("real values:", recovered_stock_points[0].round(3))
+print("original :", stock_points[0].round(3))
+
+#Standardization Asserts
+assert np.allclose(recovered_stock_points, stock_points)
+assert np.allclose(fully_recovered_points, stock_points)
+assert np.allclose(average_stock, axis_means)
+assert not np.allclose(average_stock, 0), "A linear map would send the origin to the origin"
+assert np.allclose(standardized_points @ standard_deviation_matrix + axis_means, stock_points)
